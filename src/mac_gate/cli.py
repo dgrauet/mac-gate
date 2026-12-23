@@ -15,7 +15,7 @@ from typing import IO, Any
 from mac_gate.boxes import VM, Host
 from mac_gate.github import REF, make_sha_known, publish, rerun
 from mac_gate.proc import GateError, ok, out
-from mac_gate.workflow import Plan, Step, compile_job, load_plan
+from mac_gate.workflow import Plan, Step, compile_job, load_plan, timeout_seconds
 
 DESCRIPTION = """\
 Replay a repository's macOS CI jobs on this Mac and attest the result on GitHub.
@@ -68,12 +68,13 @@ def run_entry(
             if system not in systems:
                 systems.append(system)
             print(f"  {printable(job_name)} ({entry}) on {system}", flush=True)
+            deadline = time.monotonic() + timeout_seconds(job_name, job)
             for step, cwd in [(Step("clone", clone), box.tmp), *((s, work) for s in steps)]:
                 label = printable(step.label)
                 log.write(f"\n##### {job_name} ({entry}): {label}\n".encode())
                 log.flush()
                 start = time.monotonic()
-                code = box.run(step.script, cwd)
+                code = box.run(step.script, cwd, deadline - time.monotonic())
                 verdict = "ok" if code == 0 else f"FAILED (exit {code})"
                 print(f"    {label}: {verdict} in {time.monotonic() - start:.0f}s", flush=True)
                 if code:
