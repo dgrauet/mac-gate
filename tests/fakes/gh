@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Stand-in for gh: records the calls and answers what the gate asks."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+state = Path(os.environ["FAKE_STATE"])
+args = sys.argv[1:]
+with (state / "calls.jsonl").open("a") as f:
+    f.write(json.dumps(["gh", *args]) + "\n")
+
+line = " ".join(args)
+if line.startswith("api user"):
+    print(os.environ.get("FAKE_LOGIN", "octo"))
+elif args[:2] == ["pr", "view"]:
+    print(os.environ["FAKE_PR"])
+elif "/git/commits/" in line:
+    sys.exit(1)  # the commit is not on GitHub yet
+elif "/runs?" in line:
+    status = "completed" if (state / "cancelled").exists() else "queued"
+    print(json.dumps({"workflow_runs": [{"id": 7, "status": status, "html_url": "https://run"}]}))
+elif line.endswith("/cancel"):
+    (state / "cancelled").touch()
+elif line.endswith("/runs/7"):
+    print(json.dumps({"status": "completed"}))
