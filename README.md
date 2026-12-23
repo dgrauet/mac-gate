@@ -74,8 +74,8 @@ status was **created by the owner's account**, and not only that it exists.
 
 ## Limits
 
-- **Supported workflows.** Shell steps, `actions/checkout` and `actions/setup-python`, on
-  `macos-15`. Anything else (another action, expression or key) stops the run with an error
+- **Supported workflows.** Shell steps, `actions/checkout`, `actions/setup-python` and
+  `astral-sh/setup-uv`, on `macos-15`. Anything else (another action, expression or key) stops the run with an error
   instead of being skipped.
 - **Close to the runner, not identical.** The VM image comes from Cirrus Labs, so its
   preinstalled tools differ from GitHub's.

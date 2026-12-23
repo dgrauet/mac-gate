@@ -22,7 +22,18 @@ DEFAULT_MATRIX = '["default"]'
 # Keys that do not change what the steps do are accepted and ignored.
 # PyYAML reads the bare key `on` as the boolean True.
 WORKFLOW_KEYS = {"name", "on", True, "permissions", "concurrency", "env", "jobs"}
-JOB_KEYS = {"needs", "if", "name", "runs-on", "strategy", "steps", "permissions", "env"}
+JOB_KEYS = {
+    "needs",
+    "if",
+    "name",
+    "runs-on",
+    "strategy",
+    "steps",
+    "permissions",
+    "env",
+    "timeout-minutes",
+}
+GITHUB_TIMEOUT_MINUTES = 360  # what a job gets when it does not set its own limit
 STEP_KEYS = {"name", "id", "if", "uses", "with", "run", "env", "working-directory"}
 
 
@@ -62,11 +73,30 @@ def step_applies(step: dict[str, Any]) -> bool:
     return m[1] == "macOS"
 
 
+def timeout_seconds(name: str, job: dict[str, Any]) -> float:
+    """Return the time limit of a job, as GitHub would apply it."""
+    minutes = job.get("timeout-minutes", GITHUB_TIMEOUT_MINUTES)
+    if isinstance(minutes, bool) or not isinstance(minutes, int | float) or minutes <= 0:
+        raise GateError(f"job {name}: unsupported timeout-minutes: {minutes}")
+    return minutes * 60
+
+
+INSTALL_UV = "command -v uv >/dev/null || brew install --quiet uv\n"
+
+
+def setup_uv(inputs: dict[str, Any], entry: str) -> str:
+    script = INSTALL_UV
+    if "python-version" in inputs:
+        # The action sets UV_PYTHON for every later step.
+        version = shlex.quote(expand(inputs["python-version"], entry))
+        script += f'echo export UV_PYTHON={version} >> "$GATE_TMP/env"\n'
+    return script + "uv --version"
+
+
 def setup_python(inputs: dict[str, Any], entry: str) -> str:
     version = shlex.quote(expand(inputs["python-version"], entry))
     return (
-        "command -v uv >/dev/null || brew install --quiet uv\n"
-        f"uv python install {version}\n"
+        INSTALL_UV + f"uv python install {version}\n"
         f'uv venv --quiet --seed --python {version} "$GATE_TMP/venv"\n'
         '"$GATE_TMP/venv/bin/python" --version'
     )
@@ -79,12 +109,14 @@ ACTIONS: dict[str, tuple[set[str], Callable[[dict[str, Any], str], str] | None]]
         {"python-version", "cache", "cache-dependency-path"},
         setup_python,
     ),
+    "astral-sh/setup-uv": ({"python-version", "enable-cache"}, setup_uv),
 }
 
 
 def compile_job(name: str, job: dict[str, Any], workflow: dict[Any, Any], entry: str) -> list[Step]:
     """Turn a job into steps, or raise if any part of it is unsupported."""
     _reject_unknown(f"job {name}", set(job), JOB_KEYS)
+    timeout_seconds(name, job)
     strategy = job.get("strategy") or {}
     _reject_unknown(f"job {name}, strategy", set(strategy), {"fail-fast", "matrix"})
     matrix = strategy.get("matrix") or {}

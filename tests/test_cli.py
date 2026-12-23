@@ -9,6 +9,7 @@ import pytest
 
 from conftest import CI, Project
 from mac_gate.cli import main
+from mac_gate.workflow import ACTIONS
 
 
 def fork_pr(sha: str, *, fork: bool, branch: str = "feat/x") -> str:
@@ -113,6 +114,40 @@ def test_sigterm_deletes_the_vm(project: Project) -> None:
     assert time.monotonic() - start < 15  # did not wait for the step
     assert not project.statuses()
     assert_no_vm_left(project)
+
+
+@pytest.mark.parametrize("place", ["VM", "host"])
+def test_job_over_its_time_limit_is_stopped(
+    project: Project,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    place: str,
+) -> None:
+    monkeypatch.setattr("mac_gate.boxes.Host.system", lambda self: "test")
+    monkeypatch.setenv("HOME", str(project.state))
+    limit = "    runs-on: macos-15\n    timeout-minutes: 0.03\n"
+    ci = CI.replace("    runs-on: macos-15\n", limit)
+    # The child outlives its parent shell unless the whole group is killed.
+    project.commit(step='(sleep 5; touch "$HOME/survived") & sleep 30', ci=ci)
+    start = time.monotonic()
+    args = ["--publish"] if place == "VM" else ["--publish", "--host"]
+    assert main(args) == 1
+    assert time.monotonic() - start < 5
+    assert "time limit" in capsys.readouterr().err
+    assert not project.statuses()
+    time.sleep(max(0, 7 - (time.monotonic() - start)))
+    assert not (project.state / "survived").exists()
+
+
+def test_variables_set_by_an_action_reach_the_later_steps(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = 'echo export UV_PYTHON=3.12 >> "$GATE_TMP/env"'
+    monkeypatch.setitem(ACTIONS, "octo/set", (set(), lambda inputs, entry: script))
+    ci = CI.replace("      - name: Check", "      - uses: octo/set@x\n      - name: Check")
+    project.commit(step='echo "uv=[$UV_PYTHON]"', ci=ci)
+    assert main([]) == 0
+    assert "uv=[3.12]" in project.log_text()
 
 
 def test_uncommitted_changes_are_refused(

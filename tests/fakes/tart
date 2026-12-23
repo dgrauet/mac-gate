@@ -3,6 +3,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -25,7 +26,14 @@ elif command == "run":
 elif command == "stop":
     (state / f"{args[1]}.running").unlink(missing_ok=True)
 elif command == "exec":
+    interactive = "-i" in args
     args = [a for a in args[1:] if a != "-i"]
     if not (state / f"{args[0]}.running").exists():
         sys.exit(2)
+    if interactive:
+        # The real one drops the connection on a large input.
+        data = sys.stdin.buffer.read()
+        if len(data) > 10_000_000:
+            sys.exit("Error: unavailable (14): Transport became inactive")
+        sys.exit(subprocess.run(args[1:], input=data).returncode)
     os.execvp(args[1], args[1:])

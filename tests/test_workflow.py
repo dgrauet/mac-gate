@@ -3,7 +3,7 @@ from collections.abc import Callable
 import pytest
 
 from mac_gate.proc import GateError
-from mac_gate.workflow import compile_job, expand, load_plan
+from mac_gate.workflow import compile_job, expand, load_plan, timeout_seconds
 
 Build = Callable[..., str]
 
@@ -38,6 +38,32 @@ def test_setup_python_creates_the_requested_version(workflow: Build) -> None:
     assert "uv python install 3.12\n" in script
 
 
+def test_setup_uv_sets_the_python_of_later_steps(workflow: Build) -> None:
+    step = '{uses: astral-sh/setup-uv@x, with: {python-version: "${{ matrix.python-version }}"}}'
+    plan = load_plan(workflow(step), full=False)
+    script = compile_job("test", plan.jobs["test"], plan.workflow, "3.12")[-1].script
+    assert 'echo export UV_PYTHON=3.12 >> "$GATE_TMP/env"\n' in script
+
+
+def test_setup_uv_without_version_sets_nothing(workflow: Build) -> None:
+    plan = load_plan(
+        workflow("{uses: astral-sh/setup-uv@x, with: {enable-cache: true}}"), full=False
+    )
+    script = compile_job("test", plan.jobs["test"], plan.workflow, "3.12")[-1].script
+    assert "UV_PYTHON" not in script
+
+
+def test_time_limit_of_a_job() -> None:
+    assert timeout_seconds("test", {"timeout-minutes": 45}) == 2700
+    assert timeout_seconds("test", {}) == 6 * 3600
+
+
+@pytest.mark.parametrize("minutes", ["${{ inputs.minutes }}", "0", "-1", "true"])
+def test_unusable_time_limit_is_refused(workflow: Build, minutes: str) -> None:
+    with pytest.raises(GateError, match="timeout-minutes"):
+        load_plan(workflow(job=f"    timeout-minutes: {minutes}\n"), full=False)
+
+
 def test_steps_of_another_system_are_left_out(workflow: Build) -> None:
     text = workflow("""{run: apt-get install x, if: "runner.os == 'Linux'"}""")
     plan = load_plan(text, full=False)
@@ -49,6 +75,7 @@ def test_steps_of_another_system_are_left_out(workflow: Build) -> None:
     [
         "{uses: actions/cache@x}",
         "{uses: actions/checkout@x, with: {submodules: true}}",
+        "{uses: astral-sh/setup-uv@x, with: {activate-environment: true}}",
         "{run: make, continue-on-error: true}",
         "{run: make, shell: zsh}",
         '{run: "echo ${{ secrets.TOKEN }}"}',
