@@ -34,7 +34,9 @@ Needs an Apple Silicon Mac, [uv](https://docs.astral.sh/uv/), the
 
 ```sh
 uv tool install git+https://github.com/dgrauet/mac-gate
-tart pull ghcr.io/cirruslabs/macos-sequoia-base:latest   # about 30 GB
+# About 30 GB each: take the one your jobs run on.
+tart pull ghcr.io/cirruslabs/macos-sequoia-base:latest   # macos-15
+tart pull ghcr.io/cirruslabs/macos-tahoe-base:latest     # macos-26, macos-latest
 ```
 
 ## Use
@@ -75,7 +77,7 @@ status was **created by the owner's account**, and not only that it exists.
 ## Limits
 
 - **Supported workflows.** Shell steps, `actions/checkout`, `actions/setup-python` and
-  `astral-sh/setup-uv`, on `macos-15`. Anything else (another action, expression or key) stops the run with an error
+  `astral-sh/setup-uv`, on `macos-15`, `macos-26` and `macos-latest`. Anything else (another action, expression or key) stops the run with an error
   instead of being skipped.
 - **Close to the runner, not identical.** The VM image comes from Cirrus Labs, so its
   preinstalled tools differ from GitHub's.

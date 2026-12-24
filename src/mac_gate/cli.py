@@ -6,6 +6,7 @@ import os
 import re
 import signal
 import sys
+import tarfile
 import tempfile
 import time
 from datetime import datetime
@@ -15,7 +16,14 @@ from typing import IO, Any
 from mac_gate.boxes import VM, Host
 from mac_gate.github import REF, make_sha_known, publish, rerun
 from mac_gate.proc import GateError, ok, out
-from mac_gate.workflow import Plan, Step, compile_job, load_plan, timeout_seconds
+from mac_gate.workflow import (
+    Plan,
+    Step,
+    compile_job,
+    fetch_depth,
+    load_plan,
+    timeout_seconds,
+)
 
 DESCRIPTION = """\
 Replay a repository's macOS CI jobs on this Mac and attest the result on GitHub.
@@ -37,32 +45,42 @@ def log_directory() -> Path:
     return Path.home() / "Library/Logs/mac-gate"
 
 
-def make_bundle(repo: Path, sha: str) -> bytes:
-    """Pack the commit, pushed or not, so that a box can clone it without credentials."""
+def pack_commit(repo: Path, sha: str, depth: int) -> bytes:
+    """Pack the commit, pushed or not, as a tar of the .git directory a checkout would have.
+
+    Only the history that the job asks for goes in: some repositories weigh gigabytes.
+    """
     ref = REF + sha
+    limit = [f"--depth={depth}"] if depth else []
     with tempfile.TemporaryDirectory() as tmp:
+        git_dir, archive = f"{tmp}/git", Path(f"{tmp}/git.tar")
+        out("git", "init", "--quiet", "--bare", git_dir)
         out("git", "update-ref", ref, sha, cwd=repo)
         try:
-            out("git", "bundle", "create", "--quiet", f"{tmp}/bundle", ref, cwd=repo)
+            out("git", "fetch", "--quiet", *limit, f"file://{repo}", f"{ref}:{ref}", cwd=git_dir)
         finally:
             out("git", "update-ref", "-d", ref, cwd=repo)
-        return Path(f"{tmp}/bundle").read_bytes()
+        with tarfile.open(archive, "w") as tar:
+            tar.add(git_dir, arcname=".git")
+        return archive.read_bytes()
 
 
 def run_entry(
-    place: type[Host], name: str, bundle: bytes, sha: str, plan: Plan, entry: str, log: IO[bytes]
+    place: type[Host], name: str, repo: Path, sha: str, plan: Plan, entry: str, log: IO[bytes]
 ) -> str:
     """Run every gated job for one matrix entry. Returns the systems it ran on."""
     systems: list[str] = []
     for job_name, job in plan.jobs.items():
         steps = compile_job(job_name, job, plan.workflow, entry)
+        source = pack_commit(repo, sha, fetch_depth(job_name, job))
         with place(str(job["runs-on"]), log) as box:
-            box.put(f"{box.tmp}/repo.bundle", bundle)
+            box.put(f"{box.tmp}/git.tar", source)
             work = f"{box.tmp}/{name}"
             clone = (
-                f"git init --quiet {work}\ncd {work}\n"
-                f"git fetch --quiet {box.tmp}/repo.bundle {REF}{sha}\n"
-                f"git checkout --quiet {sha}"
+                f"mkdir {work}\ncd {work}\ntar -xf {box.tmp}/git.tar\nrm {box.tmp}/git.tar\n"
+                "git config core.bare false\n"
+                # actions/checkout leaves the LFS pointers alone by default.
+                f"GIT_LFS_SKIP_SMUDGE=1 git checkout --quiet {sha}"
             )
             system = box.system()
             if system not in systems:
@@ -76,8 +94,10 @@ def run_entry(
                 start = time.monotonic()
                 code = box.run(step.script, cwd, deadline - time.monotonic())
                 verdict = "ok" if code == 0 else f"FAILED (exit {code})"
+                if code and step.may_fail:
+                    verdict += ", ignored as in the workflow,"
                 print(f"    {label}: {verdict} in {time.monotonic() - start:.0f}s", flush=True)
-                if code:
+                if code and not step.may_fail:
                     raise GateError(f"failed at '{label}', log: {log.name}")
     return "; ".join(systems)
 
@@ -141,7 +161,6 @@ def gate(args: argparse.Namespace) -> None:
     jobs = printable(", ".join(plan.jobs))
     print(f"{slug} {sha[:7]} ({branch or 'detached'}): {jobs} on {', '.join(plan.entries)}")
 
-    bundle = make_bundle(repo, sha)
     logs = log_directory() / name
     logs.mkdir(parents=True, exist_ok=True)
     results: dict[str, str] = {}
@@ -149,7 +168,7 @@ def gate(args: argparse.Namespace) -> None:
         log_path = logs / f"{datetime.now():%Y-%m-%d-%H%M%S}-{sha[:7]}-{entry}.log"
         with log_path.open("wb") as log:
             place = Host if args.host else VM
-            results[entry] = run_entry(place, name, bundle, sha, plan, entry, log)
+            results[entry] = run_entry(place, name, repo, sha, plan, entry, log)
         print(f"  log: {log_path}")
     print("PASSED")
     if args.publish:
