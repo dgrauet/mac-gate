@@ -45,6 +45,39 @@ def test_setup_uv_sets_the_python_of_later_steps(workflow: Build) -> None:
     assert 'echo export UV_PYTHON=3.12 >> "$GATE_TMP/env"\n' in script
 
 
+def test_rust_toolchain(workflow: Build) -> None:
+    step = (
+        '{uses: dtolnay/rust-toolchain@x, with: {toolchain: stable, components: "rustfmt, clippy"}}'
+    )
+    plan = load_plan(workflow(step), full=False)
+    script = compile_job("test", plan.jobs["test"], plan.workflow, "3.12")[-1].script
+    assert "install stable --component rustfmt --component clippy --profile minimal" in script
+    # Never the rustup of the Mac itself.
+    assert script.index("RUSTUP_HOME=") < script.index("rustup-init.sh")
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        "{components: clippy}",
+        "{toolchain: nightly}",
+        "{toolchain: '1.80'}",
+        "{toolchain: 'stable; curl x'}",
+        "{toolchain: stable, components: 'clippy; curl x'}",
+        "{toolchain: stable, targets: x86_64-apple-darwin}",
+    ],
+)
+def test_unsupported_rust_toolchain_is_refused(workflow: Build, inputs: str) -> None:
+    with pytest.raises(GateError, match="rust-toolchain"):
+        load_plan(workflow(f"{{uses: dtolnay/rust-toolchain@x, with: {inputs}}}"), full=False)
+
+
+def test_cache_is_left_out(workflow: Build) -> None:
+    step = """{uses: actions/cache@x, with: {path: target, key: "${{ hashFiles('x') }}"}}"""
+    plan = load_plan(workflow(step), full=False)
+    assert len(compile_job("test", plan.jobs["test"], plan.workflow, "3.12")) == 1
+
+
 def test_setup_uv_without_version_sets_nothing(workflow: Build) -> None:
     plan = load_plan(
         workflow("{uses: astral-sh/setup-uv@x, with: {enable-cache: true}}"), full=False
@@ -95,7 +128,8 @@ def test_steps_of_another_system_are_left_out(workflow: Build) -> None:
 @pytest.mark.parametrize(
     "step",
     [
-        "{uses: actions/cache@x}",
+        "{uses: Swatinem/rust-cache@x}",
+        "{uses: actions/cache@x, with: {fail-on-cache-miss: true}}",
         "{uses: actions/checkout@x, with: {submodules: true}}",
         "{uses: astral-sh/setup-uv@x, with: {activate-environment: true}}",
         '{run: make, continue-on-error: "${{ matrix.experimental }}"}',

@@ -124,14 +124,45 @@ def setup_python(inputs: dict[str, Any], entry: str) -> str:
     )
 
 
+def rust_toolchain(inputs: dict[str, Any], entry: str) -> str:
+    # The action's default depends on the ref it is used at, which is often a bare SHA.
+    toolchain = str(inputs.get("toolchain", ""))
+    if not re.fullmatch(r"stable|beta|\d+\.\d+\.\d+", toolchain):
+        raise GateError(
+            "dtolnay/rust-toolchain: set `toolchain` to stable, beta or a full version, "
+            f"found {toolchain!r}"
+        )
+    components = re.split(r"[,\s]+", str(inputs.get("components", "")).strip())
+    if not all(re.fullmatch(r"[a-z0-9-]*", c) for c in components):
+        raise GateError(f"dtolnay/rust-toolchain: unsupported components: {components}")
+    flags = "".join(f" --component {c}" for c in components if c)
+    # Its own homes, so that --host leaves the toolchains of this Mac alone.
+    return (
+        "cat >> \"$GATE_TMP/env\" <<'EOF'\n"
+        'export CARGO_HOME="$GATE_TMP/cargo" RUSTUP_HOME="$GATE_TMP/rustup"\n'
+        'export PATH="$CARGO_HOME/bin:$PATH" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=always\n'
+        "EOF\n"
+        '. "$GATE_TMP/env"\n'
+        "curl --proto '=https' --tlsv1.2 --retry 10 --silent --show-error --fail --location"
+        ' https://sh.rustup.rs -o "$GATE_TMP/rustup-init.sh"\n'
+        'sh "$GATE_TMP/rustup-init.sh" --default-toolchain none --no-modify-path -y\n'
+        f"rustup toolchain install {toolchain}{flags} --profile minimal --no-self-update\n"
+        f"rustup default {toolchain}\n"
+        "rustc --version --verbose"
+    )
+
+
 # action -> (accepted inputs, shell equivalent). The `cache*` inputs only affect speed.
 ACTIONS: dict[str, tuple[set[str], Callable[[dict[str, Any], str], str] | None]] = {
     "actions/checkout": ({"fetch-depth"}, None),
+    # A cache only saves time: the VM always starts without one.
+    "actions/cache": ({"path", "key", "restore-keys"}, None),
     "actions/setup-python": (
         {"python-version", "cache", "cache-dependency-path"},
         setup_python,
     ),
     "astral-sh/setup-uv": ({"python-version", "enable-cache"}, setup_uv),
+    "dtolnay/rust-toolchain": ({"toolchain", "components"}, rust_toolchain),
 }
 
 
