@@ -16,7 +16,10 @@ from mac_gate.proc import GateError, out
 
 IMAGES = {
     "macos-15": "ghcr.io/cirruslabs/macos-sequoia-base:latest",
+    "macos-26": "ghcr.io/cirruslabs/macos-tahoe-base:latest",
 }
+# https://github.com/actions/runner-images#available-images: update it when GitHub does.
+IMAGES["macos-latest"] = IMAGES["macos-26"]
 # GitHub's standard arm64 runner: 3 cores, 7 GB.
 VM_CPU, VM_MEMORY_MB = "3", "7168"
 BOOT_TIMEOUT = 240

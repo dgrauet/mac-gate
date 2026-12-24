@@ -34,13 +34,24 @@ JOB_KEYS = {
     "timeout-minutes",
 }
 GITHUB_TIMEOUT_MINUTES = 360  # what a job gets when it does not set its own limit
-STEP_KEYS = {"name", "id", "if", "uses", "with", "run", "env", "working-directory"}
+STEP_KEYS = {
+    "name",
+    "id",
+    "if",
+    "uses",
+    "with",
+    "run",
+    "env",
+    "working-directory",
+    "continue-on-error",
+}
 
 
 @dataclass(frozen=True)
 class Step:
     label: str
     script: str
+    may_fail: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,6 +92,17 @@ def timeout_seconds(name: str, job: dict[str, Any]) -> float:
     return minutes * 60
 
 
+def fetch_depth(name: str, job: dict[str, Any]) -> int:
+    """Return how much history actions/checkout fetches; 0 means all of it."""
+    checkouts = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+    if len(checkouts) != 1:
+        raise GateError(f"job {name}: expected one actions/checkout step, found {len(checkouts)}")
+    depth = (checkouts[0].get("with") or {}).get("fetch-depth", 1)
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+        raise GateError(f"job {name}: unsupported fetch-depth: {depth}")
+    return depth
+
+
 INSTALL_UV = "command -v uv >/dev/null || brew install --quiet uv\n"
 
 
@@ -117,6 +139,7 @@ def compile_job(name: str, job: dict[str, Any], workflow: dict[Any, Any], entry:
     """Turn a job into steps, or raise if any part of it is unsupported."""
     _reject_unknown(f"job {name}", set(job), JOB_KEYS)
     timeout_seconds(name, job)
+    fetch_depth(name, job)
     strategy = job.get("strategy") or {}
     _reject_unknown(f"job {name}, strategy", set(strategy), {"fail-fast", "matrix"})
     matrix = strategy.get("matrix") or {}
@@ -129,6 +152,9 @@ def compile_job(name: str, job: dict[str, Any], workflow: dict[Any, Any], entry:
         _reject_unknown(f"job {name}, step", set(step), STEP_KEYS)
         if not step_applies(step):
             continue
+        may_fail = step.get("continue-on-error", False)
+        if not isinstance(may_fail, bool):
+            raise GateError(f"job {name}: unsupported continue-on-error: {may_fail}")
         if "uses" in step:
             action = str(step["uses"]).split("@")[0]
             if action not in ACTIONS:
@@ -137,7 +163,7 @@ def compile_job(name: str, job: dict[str, Any], workflow: dict[Any, Any], entry:
             inputs = step.get("with") or {}
             _reject_unknown(action, set(inputs), known)
             if build:
-                steps.append(Step(action, build(inputs, entry)))
+                steps.append(Step(action, build(inputs, entry), may_fail))
             continue
         run = expand(step["run"], entry)
         if re.search(r"GITHUB_(ENV|PATH|OUTPUT|STATE)\b", run):
@@ -146,7 +172,8 @@ def compile_job(name: str, job: dict[str, Any], workflow: dict[Any, Any], entry:
         script = "".join(f"export {k}={shlex.quote(expand(v, entry))}\n" for k, v in env.items())
         if "working-directory" in step:
             script += f"cd {shlex.quote(expand(step['working-directory'], entry))}\n"
-        steps.append(Step(str(step.get("name") or run.splitlines()[0]), script + run))
+        label = str(step.get("name") or run.splitlines()[0])
+        steps.append(Step(label, script + run, may_fail))
     if not steps:
         raise GateError(f"job {name}: nothing to run")
     return steps

@@ -60,6 +60,29 @@ def test_steps_stop_at_the_first_error(project: Project) -> None:
     assert "unreachable-2" not in project.log_text()
 
 
+@pytest.mark.parametrize(("inputs", "commits"), [("", 1), ("with: {fetch-depth: 0}", 3)])
+def test_box_gets_the_history_the_job_asks_for(project: Project, inputs: str, commits: int) -> None:
+    ci = CI.replace("actions/checkout@abc", f"actions/checkout@abc\n        {inputs}")
+    project.commit()
+    sha = project.commit(
+        step='echo "commits=$(git rev-list --count HEAD) $(git rev-parse HEAD)"', ci=ci
+    )
+    assert main([]) == 0
+    assert f"commits={commits} {sha}\n" in project.log_text()
+    assert not project.git("for-each-ref", "refs/mac-gate")
+
+
+def test_step_allowed_to_fail_does_not_stop_the_job(
+    project: Project, capsys: pytest.CaptureFixture[str]
+) -> None:
+    allowed = "      - run: exit 4\n        continue-on-error: true\n      - name: Check"
+    project.commit(ci=CI.replace("      - name: Check", allowed).replace("STEP", "true"))
+    assert main(["--publish"]) == 0
+    assert "exit 4: FAILED (exit 4), ignored as in the workflow" in capsys.readouterr().out
+    assert "entry=3.12" in project.log_text()
+    assert project.statuses() == ["local/macos (3.12)"]
+
+
 def test_one_failing_entry_publishes_none(project: Project) -> None:
     project.commit(step='test "$PY" = 3.11')
     assert main(["--full", "--publish"]) == 1

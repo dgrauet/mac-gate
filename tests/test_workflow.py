@@ -3,7 +3,7 @@ from collections.abc import Callable
 import pytest
 
 from mac_gate.proc import GateError
-from mac_gate.workflow import compile_job, expand, load_plan, timeout_seconds
+from mac_gate.workflow import compile_job, expand, fetch_depth, load_plan, timeout_seconds
 
 Build = Callable[..., str]
 
@@ -53,6 +53,28 @@ def test_setup_uv_without_version_sets_nothing(workflow: Build) -> None:
     assert "UV_PYTHON" not in script
 
 
+@pytest.mark.parametrize(("value", "depth"), [("", 1), ("0", 0), ("5", 5)])
+def test_history_fetched_by_checkout(workflow: Build, value: str, depth: int) -> None:
+    text = workflow()
+    if value:
+        inputs = f"actions/checkout@abc\n        with: {{fetch-depth: {value}}}"
+        text = text.replace("actions/checkout@abc", inputs)
+    assert fetch_depth("test", load_plan(text, full=False).jobs["test"]) == depth
+
+
+@pytest.mark.parametrize("value", ["-1", "true", '"${{ inputs.depth }}"'])
+def test_unusable_fetch_depth_is_refused(workflow: Build, value: str) -> None:
+    inputs = f"actions/checkout@abc\n        with: {{fetch-depth: {value}}}"
+    with pytest.raises(GateError, match="fetch-depth"):
+        load_plan(workflow().replace("actions/checkout@abc", inputs), full=False)
+
+
+def test_job_without_checkout_is_refused(workflow: Build) -> None:
+    text = workflow().replace("      - uses: actions/checkout@abc\n", "")
+    with pytest.raises(GateError, match="expected one actions/checkout"):
+        load_plan(text, full=False)
+
+
 def test_time_limit_of_a_job() -> None:
     assert timeout_seconds("test", {"timeout-minutes": 45}) == 2700
     assert timeout_seconds("test", {}) == 6 * 3600
@@ -76,7 +98,8 @@ def test_steps_of_another_system_are_left_out(workflow: Build) -> None:
         "{uses: actions/cache@x}",
         "{uses: actions/checkout@x, with: {submodules: true}}",
         "{uses: astral-sh/setup-uv@x, with: {activate-environment: true}}",
-        "{run: make, continue-on-error: true}",
+        '{run: make, continue-on-error: "${{ matrix.experimental }}"}',
+        "{uses: actions/checkout@x}",
         "{run: make, shell: zsh}",
         '{run: "echo ${{ secrets.TOKEN }}"}',
         '{run: make, env: {A: "${{ github.sha }}"}}',
@@ -85,7 +108,7 @@ def test_steps_of_another_system_are_left_out(workflow: Build) -> None:
     ],
 )
 def test_unsupported_step_is_refused(workflow: Build, step: str) -> None:
-    with pytest.raises(GateError, match="unsupported"):
+    with pytest.raises(GateError, match=r"unsupported|expected one actions/checkout"):
         load_plan(workflow(step), full=False)
 
 
