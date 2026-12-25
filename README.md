@@ -34,7 +34,9 @@ Needs an Apple Silicon Mac, [uv](https://docs.astral.sh/uv/), the
 
 ```sh
 uv tool install git+https://github.com/dgrauet/mac-gate
-tart pull ghcr.io/cirruslabs/macos-sequoia-base:latest   # about 30 GB
+# About 30 GB each: take the one your jobs run on.
+tart pull ghcr.io/cirruslabs/macos-sequoia-base:latest   # macos-15
+tart pull ghcr.io/cirruslabs/macos-tahoe-base:latest     # macos-26, macos-latest
 ```
 
 ## Use
@@ -74,11 +76,15 @@ status was **created by the owner's account**, and not only that it exists.
 
 ## Limits
 
-- **Supported workflows.** Shell steps, `actions/checkout` and `actions/setup-python`, on
-  `macos-15`. Anything else (another action, expression or key) stops the run with an error
+- **Supported workflows.** Shell steps, `actions/checkout`, `actions/setup-python`,
+  `astral-sh/setup-uv`, `dtolnay/rust-toolchain` (with an explicit `toolchain`) and
+  `actions/cache` (ignored: the VM starts without a cache), on `macos-15`, `macos-26` and `macos-latest`. Anything else (another action, expression or key) stops the run with an error
   instead of being skipped.
 - **Close to the runner, not identical.** The VM image comes from Cirrus Labs, so its
-  preinstalled tools differ from GitHub's.
+  preinstalled tools differ from GitHub's: no Rust and no Xcode, for example. A test that
+  skips itself when a tool is missing would then pass without testing anything. Install
+  every tool the job needs in the workflow, and compare the skipped tests with a GitHub log
+  before relying on a new repository.
 - **Pull requests from forks.** Read the whole diff first, workflow included. The VM gets no
   folder, clipboard or token, but it has network access, local network included. `--host`
   is refused for forks.
